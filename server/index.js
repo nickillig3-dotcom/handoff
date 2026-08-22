@@ -223,7 +223,7 @@ export async function createApp(options = {}) {
    * would send. Computing it in two places is how approve-v1-sign-v2 bugs get
    * in.
    */
-  async function persistDocument({ id, bytes, draft, values, templateId, generatedBy, drafter, title, kind, missing, status = 'draft' }) {
+  async function persistDocument({ id, bytes, draft, values, templateId, generatedBy, drafter, title, kind, missing, status = 'draft', assumed = [], counterparty = null }) {
     const hash = sha256(bytes);
     const now = new Date().toISOString();
     const existing = await store.documents.get(id);
@@ -243,6 +243,8 @@ export async function createApp(options = {}) {
       draft,
       values: values ?? {},
       missingFields: missing ?? [],
+      assumed: assumed?.length ? assumed : (existing?.assumed ?? []),
+      counterparty: counterparty ?? existing?.counterparty ?? null,
       pii: existing?.pii ?? null,
       riskScore: existing?.riskScore ?? null,
       riskBand: existing?.riskBand ?? null,
@@ -425,6 +427,8 @@ app.post('/api/draft', route(async (req, res) => {
     }
 
     const documentId = `doc-${randomUUID().slice(0, 12)}`;
+    let assumed = [];
+    let counterparty = null;
     let draft;
     let values = body.values && typeof body.values === 'object' ? { ...body.values } : {};
     let template = null;
@@ -460,6 +464,12 @@ app.post('/api/draft', route(async (req, res) => {
         template = extracted.template;
         values = { ...extracted.values, ...values };
         drafter = 'built-in-extractor';
+        // What the extractor worked out, kept so the review pane can show it.
+        // `assumed` is the important half: an approver needs to know which
+        // values nobody actually stated, because an assumed counterparty is
+        // exactly the kind of thing that should stop a signature.
+        assumed = extracted.assumed ?? [];
+        counterparty = extracted.counterparty ?? null;
       }
       // Free-form means the legal text was not drawn from a reviewed template
       // as-is, and the policy engine treats that as a risk signal regardless of
@@ -487,13 +497,20 @@ app.post('/api/draft', route(async (req, res) => {
       bytes: generated.bytes,
       draft,
       values,
-      templateId,
+      // The template the extractor CHOSE, not just the one a caller named.
+      // Leaving this null on the free-form path meant the review pane could
+      // never diff a draft against its own template — it had nothing to
+      // compare with, so the clause diff rendered as "no approved template
+      // was matched", which was untrue: one had been matched and forgotten.
+      templateId: templateId ?? template?.id ?? null,
       generatedBy,
       drafter,
       title: draft.title,
       kind: templateId ?? 'freeform',
       missing: generated.missing ?? [],
       status: 'draft',
+      assumed,
+      counterparty,
     });
 
     await store.audit.append({
@@ -825,9 +842,115 @@ app.post('/api/draft', route(async (req, res) => {
 
   app.get('/api/approvals/:id', route(async (req, res) => {
     const approval = await store.approvals.get(req.params.id);
-    if (!approval) throw notFound(`No approval "${req.params.id}".`);
+    if (!approval) throw new AppError(ERROR_CODES.NOT_FOUND, 'No approval with that id.', { step: 'lookup' });
     const doc = await store.documents.get(approval.documentId);
-    res.json({ approval, document: publicDocument(doc) });
+
+    /*
+     * The review pane destructures { approval, document, intent, policy, diff,
+     * signature }. Returning only the first two rendered the three panels that
+     * matter — the verdict, the extracted intent and the clause diff — as
+     * "Not returned", on the one screen this whole submission is built around.
+     *
+     * None of it is new data. The verdict was already stored on the approval
+     * when it was staged; the intent is on the document; the diff is computed
+     * from the draft against its template. It was simply never handed over.
+     */
+    const stored = approval.policy ?? {};
+    const fired = stored.fired ?? [];
+
+    const policy = {
+      verdict: approval.verdict ?? stored.verdict ?? 'require-approval',
+      risk: stored.score ?? approval.riskScore ?? null,
+      riskBand: stored.band ?? approval.riskBand ?? null,
+      engine: stored.engine ?? 'server/policy.js',
+      evaluated: stored.rulesEvaluated ?? fired.length,
+      summary:
+        stored.summary
+        ?? (fired.length
+          ? `${fired.length} rule${fired.length === 1 ? '' : 's'} fired. The strongest requires a human decision.`
+          : 'No rule granted this document autonomous approval, so it stops at the boundary. Handoff fails closed.'),
+      rules: fired.map((r) => ({
+        id: r.id ?? r.ruleId,
+        title: r.name ?? r.title,
+        rationale: r.rationale ?? r.because ?? null,
+        severity: r.points ?? r.severity ?? null,
+        verdict: r.verdict ?? null,
+        axis: r.axis ?? null,
+        remedy: r.remedy ?? null,
+      })),
+    };
+
+    const values = doc?.values ?? {};
+    const intent = {
+      documentType: doc?.title ?? null,
+      title: doc?.title ?? null,
+      counterparty: values.contractorName ?? values.supplierName ?? values.partyBName ?? doc?.counterparty ?? null,
+      counterpartyRole: values.contractorName ? 'contractor' : values.supplierName ? 'supplier' : null,
+      jurisdiction: 'DE',
+      value: {
+        amount: Number(values.monthlyFee ?? 0) || null,
+        currency: values.currency ?? 'EUR',
+        period: values.monthlyFee ? 'month' : null,
+        total: Number(values.totalFee ?? 0) || null,
+      },
+      fields: Object.entries(values).map(([key, value]) => ({ key, value })),
+      assumed: doc?.assumed ?? [],
+    };
+
+    // Clause-level diff against the approved template. Unchanged clauses are
+    // included deliberately: an approver needs to see what was NOT touched as
+    // much as what was, or "modified" carries no weight.
+    let diff = null;
+    // getFull(), not get(): templates are stored split into scalars and a body
+    // blob, and get() returns only the scalars. Diffing against a template with
+    // no clauses made every clause look "added" — a diff that quietly says the
+    // draft invented everything is worse than no diff at all.
+    const template = doc?.templateId ? await store.templates.getFull(doc.templateId).catch(() => null) : null;
+    if (template && Array.isArray(doc?.draft?.clauses)) {
+      const byHeading = new Map((template.clauses ?? []).map((c) => [String(c.heading ?? '').trim(), c]));
+      const clauses = doc.draft.clauses.map((c, i) => {
+        const source = byHeading.get(String(c.heading ?? '').trim());
+        const before = String(source?.body ?? '');
+        const after = String(c.body ?? '');
+        return {
+          id: `clause-${i + 1}`,
+          number: String(i + 1),
+          heading: c.heading ?? `Clause ${i + 1}`,
+          status: !source ? 'added' : before === after ? 'unchanged' : 'modified',
+          before,
+          after,
+          note: !source ? 'Not present in the approved template.' : before === after ? '' : 'Wording differs from the approved template.',
+        };
+      });
+      const dropped = (template.clauses ?? [])
+        .filter((c) => !doc.draft.clauses.some((d) => String(d.heading ?? '').trim() === String(c.heading ?? '').trim()))
+        .map((c, i) => ({
+          id: `dropped-${i + 1}`,
+          number: '-',
+          heading: c.heading,
+          status: 'removed',
+          before: String(c.body ?? ''),
+          after: '',
+          note: 'In the approved template, absent from this draft.',
+        }));
+      diff = { templateId: template.id, templateName: template.name, clauses: [...clauses, ...dropped] };
+    }
+
+    const signature = {
+      blocked: approval.decision !== 'approved' || !approval.envelopeId,
+      status: approval.envelopeId ? 'sent' : approval.decision === 'approved' ? 'ready' : 'blocked',
+      envelopeId: approval.envelopeId ?? null,
+      provider: 'foxit-esign',
+      providerLabel: 'Foxit eSign',
+      credentialSource: 'FOXIT_ESIGN_KEY — never handed to the agent',
+      calledBy: 'server/index.js, after assertApproval()',
+      note:
+        approval.decision === 'approved'
+          ? 'Approved. The backend may now make the eSign call.'
+          : 'Blocked. POST /api/send-for-signature returns 403 until a human decides.',
+    };
+
+    res.json({ approval, document: publicDocument(doc), policy, intent, diff, signature });
   }));
 
   /**
@@ -972,6 +1095,27 @@ app.post('/api/draft', route(async (req, res) => {
         why: 'The backend will now call eSign with its own credentials. This approval is single-use.',
       },
     });
+  }));
+
+  /**
+   * POST /api/approvals/:id/send — what the review pane's send button calls.
+   *
+   * A thin, approval-shaped door onto the same gate. It resolves the document
+   * from the approval and delegates to /api/send-for-signature, so there is
+   * still exactly one place in this system that can reach eSign, and it is
+   * still the one that verifies the approval.
+   */
+  app.post('/api/approvals/:id/send', route(async (req, res) => {
+    const approval = await store.approvals.get(req.params.id);
+    if (!approval) throw new AppError(ERROR_CODES.NOT_FOUND, 'No approval with that id.', { step: 'lookup' });
+
+    const r = await fetch(`http://127.0.0.1:${PORT}/api/send-for-signature`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ documentId: approval.documentId }),
+    });
+    const json = await r.json().catch(() => null);
+    res.status(r.status).json(json ?? { error: 'SERVER_ERROR' });
   }));
 
   app.post('/api/approvals/:id/reject', route(async (req, res) => {
