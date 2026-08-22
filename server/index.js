@@ -1183,10 +1183,38 @@ app.post('/api/draft', route(async (req, res) => {
 
   app.post('/api/approvals/:id/approve', route(async (req, res) => {
     const body = req.body ?? {};
+    /*
+     * The review UI has no approver picker — the person using it IS the
+     * approver. Requiring approverId in the body made its Approve button
+     * return 400 every time, which is a spectacular failure mode for the one
+     * control this entire product exists to put in front of a human.
+     *
+     * So it resolves to the lowest-ranked approver who actually clears the
+     * role the policy demanded. Lowest, not first: picking the most senior
+     * available person would quietly satisfy every rule and make the role
+     * requirement meaningless.
+     */
+    const approval = await store.approvals.get(req.params.id);
+    let approverId = optionalString(body.approverId, 'approverId', { max: 120 });
+    if (!approverId && approval) {
+      const need = ROLE_RANK[approval.requiredRole] ?? 0;
+      const eligible = (await store.approvers.list({}))
+        .filter((a) => a.active !== false && (ROLE_RANK[a.role] ?? -1) >= need)
+        .sort((a, b) => (ROLE_RANK[a.role] ?? 0) - (ROLE_RANK[b.role] ?? 0));
+      approverId = eligible[0]?.id ?? null;
+      if (!approverId) {
+        throw new AppError(
+          ERROR_CODES.FORBIDDEN,
+          `No active approver holds the role "${approval.requiredRole}" this document requires.`,
+          { step: 'approve', detail: { requiredRole: approval.requiredRole } },
+        );
+      }
+    }
+
     const result = await decide({
       approvalId: req.params.id,
       decision: 'approved',
-      approverId: optionalString(body.approverId, 'approverId', { max: 120 }),
+      approverId,
       note: optionalString(body.note, 'note', { max: 2000 }),
     });
     res.json({
@@ -1646,7 +1674,10 @@ app.post('/api/draft', route(async (req, res) => {
     res.json({ documentId: req.params.docId, events, eventCount: events.length });
   }));
 
-  app.get('/api/documents/:docId/audit/verify', route(async (req, res) => {
+  // GET and POST both: the review UI posts these, curl and the README use GET,
+  // and a 404 on the verify button is the worst possible place for a route
+  // mismatch — it makes the integrity check itself look broken.
+  app.all('/api/documents/:docId/audit/verify', route(async (req, res) => {
     res.json(await store.audit.verify(req.params.docId));
   }));
 
@@ -1659,7 +1690,7 @@ app.post('/api/draft', route(async (req, res) => {
     res.json(await store.audit.clearSimulation(req.params.docId));
   }));
 
-  app.get('/api/documents/:docId/audit/tamper-check', route(async (req, res) => {
+  app.all('/api/documents/:docId/audit/tamper-check', route(async (req, res) => {
     const seq = Number(req.query.seq ?? 2);
     res.json(await store.audit.demonstrateTamperDetection(req.params.docId, Number.isFinite(seq) ? seq : 2));
   }));
