@@ -1,0 +1,33 @@
+{
+  "name": "handoff",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Handoff — the approval boundary for document agents. An LLM agent drafts, redacts and stages a contract; it cannot sign. A policy engine scores the risk, a human approves, and only then does the backend call the eSign API with its own separate credentials. Every step lands in a hash-chained, append-only audit trail.",
+  "type": "module",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "check": "node --check server/index.js && node --check server/providers/http.js && node --check server/providers/foxit.js && node --check server/providers/esign.js && node --check server/providers/nutrient.js && node --check server/providers/doctavian.js && node --check server/providers/store.js && node --check server/providers/minipdf.js",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "keywords": [
+    "foxit",
+    "xano",
+    "nutrient",
+    "doctavian",
+    "esign",
+    "agent-safety",
+    "human-in-the-loop",
+    "audit-trail",
+    "hackathon"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2"
+  }
+}

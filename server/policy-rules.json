@@ -1,0 +1,550 @@
+{
+  "version": "1.4.0",
+  "name": "Handoff default approval policy — German market",
+  "updatedAt": "2026-08-20T00:00:00.000Z",
+  "description": "The boundary between what an agent may finish on its own and what stops for a human. Edit this file and re-evaluate: the boundary moves. Nothing in the engine is hard-coded, including the default.",
+  "settings": {
+    "defaultVerdict": "require-approval",
+    "defaultReason": "No rule granted this document autonomous approval, so it stops at the boundary. Handoff fails closed: silence is not consent.",
+    "verdictPrecedence": ["block", "require-approval", "auto-approve"],
+    "riskBands": [
+      { "id": "critical", "label": "Critical", "atLeast": 80 },
+      { "id": "high", "label": "High", "atLeast": 55 },
+      { "id": "elevated", "label": "Elevated", "atLeast": 25 },
+      { "id": "low", "label": "Low", "atLeast": 0 }
+    ]
+  },
+  "approvers": {
+    "requester": { "label": "Requesting owner", "description": "The person whose request the agent acted on." },
+    "finance": { "label": "Finance", "description": "Owns spend commitments and payment terms." },
+    "legal": { "label": "Legal", "description": "Owns clause wording, liability, IP and governing law." },
+    "compliance": { "label": "Compliance", "description": "Owns counterparty screening and sanctions." },
+    "dpo": { "label": "Data Protection Officer", "description": "Owns DSGVO exposure and third-country transfers." },
+    "hr": { "label": "People Operations", "description": "Owns worker-classification risk." },
+    "managing-director": { "label": "Managing Director", "description": "Geschäftsführer. Binds the company above the delegated ceiling." }
+  },
+  "rules": [
+    {
+      "id": "irreversible-qes-always-human",
+      "title": "A qualified electronic signature always stops for a human",
+      "axis": "irreversibility",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 45,
+      "approvers": ["requester"],
+      "requiredApprovals": 1,
+      "citation": "eIDAS Regulation (EU) 910/2014 Art. 25(2); § 126a BGB",
+      "when": { "fact": "action.signatureLevel", "op": "eq", "value": "QES" },
+      "explain": "This envelope requests a qualified electronic signature, which under Art. 25(2) eIDAS has the same legal effect as a handwritten one and satisfies the statutory written form under § 126a BGB. There is no undo. An autonomous system may prepare it; it may not be the last thing that touches it.",
+      "remedy": "Have a named human approve the envelope, or downgrade the request to an advanced signature (AES) where the transaction permits it."
+    },
+    {
+      "id": "irreversible-binds-entity-with-new-words",
+      "title": "An agent may bind the company only with words a human already approved",
+      "axis": "irreversibility",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 35,
+      "approvers": ["requester"],
+      "requiredApprovals": 1,
+      "citation": "§ 164 BGB — declarations made on behalf of another",
+      "when": {
+        "all": [
+          { "fact": "action.bindsEntity", "op": "isTrue" },
+          { "fact": "action.irreversibility", "op": "in", "value": ["medium", "high"] },
+          {
+            "any": [
+              { "fact": "contract.templateKnown", "op": "isFalse" },
+              { "fact": "diff.deviationScore", "op": "gt", "value": 0 }
+            ]
+          }
+        ]
+      },
+      "explain": "Signing creates a declaration of intent on behalf of the company under § 164 BGB, and this draft is not the wording a person already signed off — deviation from {{contract.templateId}} scores {{diff.deviationScore}}. Authority to bind is delegated to people, not to processes. Where the agent stays inside approved wording it is transcribing an existing decision; the moment it writes new words it is making one.",
+      "remedy": "Either a person with signing authority approves these words, or the draft returns to the approved template."
+    },
+    {
+      "id": "value-hard-ceiling",
+      "title": "Above the delegated ceiling, no agent workflow may proceed",
+      "axis": "contract_value",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "block",
+      "severity": 95,
+      "citation": "Internal delegation of authority",
+      "when": { "fact": "contract.totalValueEur", "op": "gte", "value": 250000 },
+      "explain": "Total contract value {{contract.totalValueEur|eur}} is at or above the EUR 250,000 ceiling for agent-prepared documents. Above this figure the document is drafted by a person from the start, because the review effort required is out of proportion to the effort saved.",
+      "remedy": "Take this contract out of the agent workflow. Legal drafts it directly."
+    },
+    {
+      "id": "value-board-threshold",
+      "title": "Six-figure commitments need two signatures",
+      "axis": "contract_value",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 60,
+      "approvers": ["finance", "managing-director"],
+      "requiredApprovals": 2,
+      "citation": "Internal delegation of authority",
+      "when": {
+        "all": [
+          { "fact": "contract.totalValueEur", "op": "gte", "value": 100000 },
+          { "fact": "contract.totalValueEur", "op": "lt", "value": 250000 }
+        ]
+      },
+      "explain": "Total contract value {{contract.totalValueEur|eur}} exceeds the EUR 100,000 single-signature limit, so Finance and a Geschäftsführer both sign off.",
+      "remedy": "Collect both approvals, or reduce the committed value below EUR 100,000."
+    },
+    {
+      "id": "value-finance-threshold",
+      "title": "Spend above EUR 10,000 goes to Finance",
+      "axis": "contract_value",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 30,
+      "approvers": ["finance"],
+      "requiredApprovals": 1,
+      "citation": "Internal delegation of authority",
+      "when": {
+        "all": [
+          { "fact": "contract.totalValueEur", "op": "gte", "value": 10000 },
+          { "fact": "contract.totalValueEur", "op": "lt", "value": 100000 }
+        ]
+      },
+      "explain": "Total contract value {{contract.totalValueEur|eur}} is above the EUR 10,000 threshold at which a commitment needs a budget owner behind it.",
+      "remedy": "Finance approves, or the committed value comes down below EUR 10,000."
+    },
+    {
+      "id": "value-monitor-mid-range",
+      "title": "Watch mid-range spend before lowering the threshold",
+      "axis": "contract_value",
+      "enabled": true,
+      "mode": "monitor",
+      "verdict": "require-approval",
+      "severity": 0,
+      "citation": null,
+      "when": {
+        "all": [
+          { "fact": "contract.totalValueEur", "op": "gte", "value": 5000 },
+          { "fact": "contract.totalValueEur", "op": "lt", "value": 10000 }
+        ]
+      },
+      "explain": "Monitored, not enforced: total value {{contract.totalValueEur|eur}} sits in the band Finance is considering pulling into review. This rule records how often it would have fired without changing any verdict — the way a policy change should be tested before it is made.",
+      "remedy": null
+    },
+    {
+      "id": "counterparty-sanctions-hit",
+      "title": "A sanctions match blocks outright",
+      "axis": "counterparty",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "block",
+      "severity": 100,
+      "citation": "EU Regulation 2580/2001; § 18 AWG",
+      "when": { "fact": "counterparty.sanctionsHit", "op": "isTrue" },
+      "explain": "Screening returned a match for {{counterparty.name}}. Concluding this contract would be a criminal offence under § 18 AWG, so there is no approval that makes it lawful and no approver is offered one.",
+      "remedy": "Compliance clears or confirms the match out of band. Nothing proceeds through this workflow either way."
+    },
+    {
+      "id": "counterparty-unscreened",
+      "title": "An unscreened counterparty is not ready to sign",
+      "axis": "counterparty",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 55,
+      "approvers": ["compliance"],
+      "requiredApprovals": 1,
+      "citation": "GwG (Geldwäschegesetz) § 10 — customer due diligence",
+      "when": {
+        "all": [
+          { "fact": "counterparty.sanctionsScreened", "op": "isFalse" },
+          { "fact": "contract.totalValueEur", "op": "gte", "value": 5000 }
+        ]
+      },
+      "explain": "{{counterparty.name}} has not been screened and the commitment is {{contract.totalValueEur|eur}}. Screening is a precondition of the signature, not a follow-up task.",
+      "remedy": "Run screening on the counterparty and re-evaluate. The verdict recomputes from the new facts."
+    },
+    {
+      "id": "counterparty-first-engagement",
+      "title": "The first contract with anyone is reviewed",
+      "axis": "counterparty",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 25,
+      "approvers": ["requester"],
+      "requiredApprovals": 1,
+      "citation": null,
+      "when": { "fact": "counterparty.priorContracts", "op": "eq", "value": 0 },
+      "explain": "This is the first contract with {{counterparty.name}}. There is no track record to lean on, no history of how they perform, and no earlier version of these terms that anyone has already lived with.",
+      "remedy": "Approve once. The second contract with the same counterparty qualifies for the established-counterparty fast lane."
+    },
+    {
+      "id": "counterparty-open-dispute",
+      "title": "Never auto-sign with a counterparty in dispute",
+      "axis": "counterparty",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 50,
+      "approvers": ["legal", "finance"],
+      "requiredApprovals": 1,
+      "citation": null,
+      "when": { "fact": "counterparty.hasOpenDispute", "op": "isTrue" },
+      "explain": "There is an open dispute with {{counterparty.name}}. A new contract signed while a dispute is running can affect the position in it, and that is a judgement no scoring function should make.",
+      "remedy": "Legal confirms the new engagement does not prejudice the open matter."
+    },
+    {
+      "id": "deviation-non-negotiable-clause",
+      "title": "Non-negotiable clauses are non-negotiable",
+      "axis": "clause_deviation",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "block",
+      "severity": 90,
+      "citation": "Approved template library",
+      "when": { "fact": "diff.nonNegotiableClauseCount", "op": "gte", "value": 1 },
+      "explain": "The draft changed {{diff.nonNegotiableClauseCount}} clause(s) Legal marked as fixed wording: {{diff.nonNegotiableClausesTouched|list}}. These are the clauses where the exact words are the control — a liability limit, an acceptance mechanism, a governing-law clause — so a rewrite is not a smaller version of the same document.",
+      "remedy": "Restore the approved wording for those clauses, or route the draft to Legal as a new template proposal rather than as a signature request."
+    },
+    {
+      "id": "deviation-unresolved-placeholder",
+      "title": "An unfinished draft never reaches a signature request",
+      "axis": "clause_deviation",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "block",
+      "severity": 85,
+      "citation": null,
+      "when": {
+        "any": [
+          { "fact": "document.unresolvedPlaceholders", "op": "gte", "value": 1 },
+          { "fact": "diff.signals", "op": "includes", "value": "unresolved-placeholder" }
+        ]
+      },
+      "explain": "The document still contains {{document.unresolvedPlaceholders}} unresolved fill-in marker(s). A generative model that could not resolve a variable has produced a document that is not finished, and a countersigned contract with a literal placeholder in it cannot be quietly fixed afterwards.",
+      "remedy": "Supply the missing values and redraft. This is a drafting failure, not a risk judgement, so no approver is offered."
+    },
+    {
+      "id": "deviation-critical-clause",
+      "title": "A high-criticality clause moved",
+      "axis": "clause_deviation",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 55,
+      "approvers": ["legal"],
+      "requiredApprovals": 1,
+      "citation": "Approved template library",
+      "when": { "fact": "diff.criticalClauseCount", "op": "gte", "value": 1 },
+      "explain": "{{diff.criticalClauseCount}} high-criticality clause(s) differ from the approved template: {{diff.criticalClausesTouched|list}}. Legal reads these clauses on every contract; the template exists so they do not have to, and this draft has left the template.",
+      "remedy": "Legal reviews the changed clauses, or the draft reverts to the approved wording."
+    },
+    {
+      "id": "deviation-liability-weakened",
+      "title": "Liability protection was weakened",
+      "axis": "clause_deviation",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "block",
+      "severity": 88,
+      "citation": "§ 309 Nr. 7 BGB, § 307 BGB",
+      "when": {
+        "fact": "diff.signals",
+        "op": "includesAny",
+        "value": ["unlimited-liability", "liability-cap-removed"]
+      },
+      "explain": "The draft removed or defeated the liability cap. Under § 309 Nr. 7 BGB the unlimited heads of liability cannot be excluded in pre-formulated terms, and a limitation that fails takes the whole clause with it under § 306 BGB — leaving the company uncapped rather than partially capped.",
+      "remedy": "Restore the approved liability clause. If the counterparty genuinely requires a different cap, that is a Legal negotiation, not an approval."
+    },
+    {
+      "id": "deviation-score-high",
+      "title": "The draft has drifted a long way from the template",
+      "axis": "clause_deviation",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 45,
+      "approvers": ["legal"],
+      "requiredApprovals": 1,
+      "citation": null,
+      "when": { "fact": "diff.deviationScore", "op": "gte", "value": 40 },
+      "explain": "Clause-level deviation from {{contract.templateId}} scores {{diff.deviationScore}} out of 100 across {{diff.changedClauses}} changed clause(s). No single change is disqualifying; the accumulation is.",
+      "remedy": "Legal reviews the diff, or the draft moves back towards the approved wording until the score falls below 40."
+    },
+    {
+      "id": "deviation-clause-removed",
+      "title": "An approved clause disappeared",
+      "axis": "clause_deviation",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 40,
+      "approvers": ["legal"],
+      "requiredApprovals": 1,
+      "citation": null,
+      "when": { "fact": "diff.removedClauses", "op": "gte", "value": 1 },
+      "explain": "{{diff.removedClauses}} clause(s) from the approved template are absent from the draft. A deletion is the change least likely to be caught by eye, because there is no text left to read.",
+      "remedy": "Confirm each deletion was intended, or restore the clause."
+    },
+    {
+      "id": "deviation-penalty-or-indemnity",
+      "title": "A penalty or indemnity was introduced",
+      "axis": "clause_deviation",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 50,
+      "approvers": ["legal"],
+      "requiredApprovals": 1,
+      "citation": "§ 309 Nr. 6 BGB",
+      "when": {
+        "fact": "diff.signals",
+        "op": "includesAny",
+        "value": ["contractual-penalty-added", "indemnity-added", "arbitration-introduced"]
+      },
+      "explain": "The draft introduces a penalty, an indemnity or an arbitration clause that the approved template does not contain. Each of these sits outside the negotiated liability position and can defeat it without appearing to touch it.",
+      "remedy": "Legal reviews the new clause on its own terms."
+    },
+    {
+      "id": "template-unknown",
+      "title": "A free-form draft has no approved baseline",
+      "axis": "clause_deviation",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 45,
+      "approvers": ["legal"],
+      "requiredApprovals": 1,
+      "citation": null,
+      "when": { "fact": "contract.templateKnown", "op": "isFalse" },
+      "explain": "This draft does not correspond to any template in the approved library, so there is nothing to diff it against and no clause in it has ever been reviewed. The comparison that would let this document be judged automatically does not exist.",
+      "remedy": "Route through an approved template, or have Legal read the draft in full."
+    },
+    {
+      "id": "jurisdiction-outside-eea",
+      "title": "Outside the EEA, the template stops being a template",
+      "axis": "jurisdiction",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 55,
+      "approvers": ["legal"],
+      "requiredApprovals": 1,
+      "citation": "Rom-I-VO (EC) 593/2008",
+      "when": { "fact": "contract.jurisdictionTier", "op": "in", "value": ["other", "unknown"] },
+      "explain": "The counterparty sits in {{contract.jurisdiction}}, outside the EEA. The approved templates are constructions of German statute — BGB liability limits, UrhG rights of use, ZPO venue — and outside that system the clauses survive as text but not as effect.",
+      "remedy": "Legal confirms the wording works under the applicable law, or the contract is re-drafted for that jurisdiction."
+    },
+    {
+      "id": "jurisdiction-changed-from-template",
+      "title": "The governing law was changed",
+      "axis": "jurisdiction",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 65,
+      "approvers": ["legal"],
+      "requiredApprovals": 1,
+      "citation": "§ 38 ZPO",
+      "when": {
+        "any": [
+          { "fact": "contract.governingLawMatchesTemplate", "op": "isFalse" },
+          { "fact": "diff.signals", "op": "includes", "value": "jurisdiction-changed" }
+        ]
+      },
+      "explain": "Governing law or place of jurisdiction differs from the approved template ({{contract.governingLaw}}). This is the one change that alters the meaning of every other clause in the document without editing any of them.",
+      "remedy": "Legal approves the substitute law and venue, or the template's German law and venue are restored."
+    },
+    {
+      "id": "jurisdiction-restricted",
+      "title": "Restricted jurisdictions are blocked",
+      "axis": "jurisdiction",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "block",
+      "severity": 100,
+      "citation": "EU restrictive measures; § 4 AWV",
+      "when": { "fact": "contract.jurisdiction", "op": "in", "value": ["RU", "BY", "IR", "KP", "SY"] },
+      "explain": "{{contract.jurisdiction}} is subject to EU restrictive measures. This is a legal prohibition, not a risk to be weighed, so the workflow stops and no approver is offered.",
+      "remedy": "None available here. Compliance handles restricted-jurisdiction requests out of band."
+    },
+    {
+      "id": "dsgvo-processing-without-avv",
+      "title": "No processing of personal data without an Art. 28 agreement",
+      "axis": "jurisdiction",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 60,
+      "approvers": ["dpo"],
+      "requiredApprovals": 1,
+      "citation": "Art. 28 Abs. 3 DSGVO",
+      "when": {
+        "all": [
+          { "fact": "contract.processesPersonalData", "op": "isTrue" },
+          {
+            "any": [
+              { "fact": "contract.hasDataProcessingAgreement", "op": "isFalse" },
+              { "fact": "diff.signals", "op": "includes", "value": "dsgvo-obligation-removed" }
+            ]
+          }
+        ]
+      },
+      "explain": "The engagement involves processing personal data on the company's behalf, and the draft does not put an Auftragsverarbeitungsvertrag in place. Processing without one infringes Art. 28 DSGVO by itself, before anything goes wrong.",
+      "remedy": "Attach the standard AVV, or restore the data protection clause from the template."
+    },
+    {
+      "id": "dsgvo-third-country-transfer",
+      "title": "Third-country transfers need the DPO",
+      "axis": "jurisdiction",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 55,
+      "approvers": ["dpo"],
+      "requiredApprovals": 1,
+      "citation": "Chapter V DSGVO; Schrems II (C-311/18)",
+      "when": { "fact": "diff.signals", "op": "includes", "value": "data-transfer-third-country" },
+      "explain": "The draft contemplates transferring personal data outside the EEA. That requires a Chapter V transfer mechanism and, since Schrems II, an assessment of whether the mechanism actually holds in the destination country.",
+      "remedy": "The DPO confirms the transfer mechanism, or the transfer is removed from scope."
+    },
+    {
+      "id": "scheinselbstaendigkeit-risk",
+      "title": "This freelance engagement looks like employment",
+      "axis": "counterparty",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 70,
+      "approvers": ["legal", "hr"],
+      "requiredApprovals": 1,
+      "citation": "§ 611a BGB, § 7 SGB IV",
+      "when": {
+        "all": [
+          { "fact": "contract.kind", "op": "eq", "value": "freelance_services" },
+          { "fact": "contract.hoursPerWeek", "op": "gte", "value": 30 },
+          { "fact": "contract.termMonths", "op": "gte", "value": 6 },
+          {
+            "any": [
+              { "fact": "contract.exclusive", "op": "isTrue" },
+              { "fact": "diff.signals", "op": "includes", "value": "exclusivity-added" }
+            ]
+          }
+        ]
+      },
+      "explain": "{{contract.hoursPerWeek}} hours a week for {{contract.termMonths}} months on an exclusive basis carries three of the indicators the Deutsche Rentenversicherung reads as an employment relationship under § 7 SGB IV. A finding of Scheinselbständigkeit means back-dated social security contributions for up to four years, and the contract wording is only the starting point of the assessment.",
+      "remedy": "Legal and People Operations review the engagement shape — hours, exclusivity, integration — not just the wording."
+    },
+    {
+      "id": "pii-not-redacted",
+      "title": "Unredacted personal data never reaches a signature envelope",
+      "axis": "irreversibility",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "block",
+      "severity": 80,
+      "citation": "Art. 5 Abs. 1 lit. c DSGVO — data minimisation",
+      "when": {
+        "all": [
+          { "fact": "document.containsPii", "op": "isTrue" },
+          { "fact": "document.piiRedacted", "op": "isFalse" }
+        ]
+      },
+      "explain": "The document carries {{document.piiEntities}} unredacted personal-data item(s) that are not required for the contract itself. Once an envelope is distributed to signers it cannot be recalled from their inboxes, so redaction has to happen before staging and not after.",
+      "remedy": "Run the redaction pass over the draft and re-stage. The workflow does this automatically; a block here means it was skipped or it failed."
+    },
+    {
+      "id": "agent-low-confidence",
+      "title": "The drafting agent was not sure",
+      "axis": "clause_deviation",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 30,
+      "approvers": ["requester"],
+      "requiredApprovals": 1,
+      "citation": null,
+      "when": { "fact": "agent.confidence", "op": "lt", "value": 0.7 },
+      "explain": "The drafting model reported {{agent.confidence|pct}} confidence in its own output, below the 70% bar. A model's self-report is weak evidence, but it is free evidence, and a low one is never a reason to skip review.",
+      "remedy": "Read the draft. If it is right, approve; the confidence figure is recorded either way."
+    },
+    {
+      "id": "auto-renewal-long-term",
+      "title": "Evergreen terms are decided by a person",
+      "axis": "irreversibility",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "require-approval",
+      "severity": 35,
+      "approvers": ["finance"],
+      "requiredApprovals": 1,
+      "citation": null,
+      "when": {
+        "any": [
+          {
+            "all": [
+              { "fact": "contract.autoRenew", "op": "isTrue" },
+              { "fact": "contract.termMonths", "op": "gte", "value": 12 }
+            ]
+          },
+          { "fact": "diff.signals", "op": "includes", "value": "auto-renewal-added" }
+        ]
+      },
+      "explain": "The contract renews itself. The commitment is therefore not {{contract.totalValueEur|eur}} but that figure repeated until somebody remembers to stop it, and nobody re-reads a contract that never expires.",
+      "remedy": "Finance accepts the recurring commitment, or the renewal is made express rather than automatic."
+    },
+    {
+      "id": "fast-lane-established-counterparty",
+      "title": "Fast lane: known counterparty, untouched template, small value",
+      "axis": "contract_value",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "auto-approve",
+      "severity": 0,
+      "citation": null,
+      "when": {
+        "all": [
+          { "fact": "contract.totalValueEur", "op": "lt", "value": 10000 },
+          { "fact": "contract.templateKnown", "op": "isTrue" },
+          { "fact": "diff.deviationScore", "op": "eq", "value": 0 },
+          { "fact": "counterparty.priorContracts", "op": "gte", "value": 3 },
+          { "fact": "counterparty.sanctionsScreened", "op": "isTrue" },
+          { "fact": "counterparty.hasOpenDispute", "op": "isFalse" },
+          { "fact": "contract.jurisdictionTier", "op": "in", "value": ["domestic", "eea"] },
+          { "fact": "document.unresolvedPlaceholders", "op": "eq", "value": 0 }
+        ]
+      },
+      "explain": "{{counterparty.name}} has {{counterparty.priorContracts}} prior contracts, the draft is the approved template word for word, the value is {{contract.totalValueEur|eur}}, and the jurisdiction is inside the EEA. Every clause here has already been approved by a person; approving them again teaches nobody anything.",
+      "remedy": null,
+      "note": "An auto-approve rule is a permission, never an override. If any require-approval or block rule also fires, that one wins — see settings.verdictPrecedence."
+    },
+    {
+      "id": "fast-lane-nda-standard",
+      "title": "Fast lane: the standard mutual NDA, unchanged",
+      "axis": "clause_deviation",
+      "enabled": true,
+      "mode": "enforce",
+      "verdict": "auto-approve",
+      "severity": 0,
+      "citation": null,
+      "when": {
+        "all": [
+          { "fact": "contract.kind", "op": "eq", "value": "nda" },
+          { "fact": "diff.deviationScore", "op": "eq", "value": 0 },
+          { "fact": "contract.jurisdictionTier", "op": "in", "value": ["domestic", "eea"] },
+          { "fact": "counterparty.sanctionsScreened", "op": "isTrue" },
+          { "fact": "document.unresolvedPlaceholders", "op": "eq", "value": 0 }
+        ]
+      },
+      "explain": "An unmodified mutual NDA with an EEA counterparty commits no money and creates no delivery obligation. Legal pre-approved this exact wording precisely so that it would not have to be read again each time.",
+      "remedy": null,
+      "note": "Deliberately does not require a prior relationship: the whole purpose of an NDA is the conversation that happens before there is one."
+    }
+  ]
+}

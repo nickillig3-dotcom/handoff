@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handoff — the approval boundary for document agents</title>
+<meta name="description" content="An LLM agent drafts the contract, then stops. It cannot sign. A policy engine scores the risk, a human approves, and only then does the backend call the eSign API with its own credentials. Every step is hash-chained.">
+<link rel="stylesheet" href="./styles.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2317181A'/%3E%3Cpath d='M9 8v16M23 8v16' stroke='%23F7F5F0' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M9 16h14' stroke='%23A2401F' stroke-width='2.4' stroke-linecap='round' stroke-dasharray='3 3.4'/%3E%3C/svg%3E">
+</head>
+<body>
+
+<a class="skip-link" href="#main">Skip to main content</a>
+
+<!-- ═══════════════════════════════════════════════════════ top bar ══════ -->
+<header class="topbar">
+  <div class="topbar__inner">
+
+    <a class="brand" href="#/compose">
+      <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <path class="brand__post" d="M9 7v18M23 7v18"/>
+        <path class="brand__gap" d="M9 16h14"/>
+      </svg>
+      <span class="brand__text">
+        <span class="brand__name">Handoff</span>
+        <span class="brand__tag">the approval boundary for document agents</span>
+      </span>
+    </a>
+
+    <nav class="tabs" aria-label="Sections">
+      <a class="tabs__tab" href="#/compose" data-tab="compose">
+        <span class="tabs__num">1</span>
+        <span class="tabs__label">Compose</span>
+      </a>
+      <a class="tabs__tab" href="#/queue" data-tab="queue">
+        <span class="tabs__num">2</span>
+        <span class="tabs__label">Approval queue</span>
+        <span class="tabs__count" id="queue-count" hidden></span>
+      </a>
+      <a class="tabs__tab" href="#/audit" data-tab="audit">
+        <span class="tabs__num">3</span>
+        <span class="tabs__label">Audit trail</span>
+      </a>
+    </nav>
+
+    <div class="topbar__end">
+      <span class="mode" id="mode-badge" hidden>
+        <span class="mode__dot" aria-hidden="true"></span>
+        <span class="mode__text"></span>
+      </span>
+    </div>
+
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+
+<!-- ══════════════════════════════════════════════════════ 1. COMPOSE ═════ -->
+<section class="screen" id="screen-compose" data-screen="compose" aria-labelledby="compose-title" hidden>
+
+  <div class="pagehead">
+    <p class="eyebrow">Step one — the agent works</p>
+    <h1 class="pagehead__title" id="compose-title" tabindex="-1">Describe the document you need.</h1>
+    <p class="pagehead__lede">
+      The agent extracts a structured intent, drafts the document, runs it through a PII pass and stages
+      it for approval. Then it stops. Signing is not in its toolset — not refused at call time, but
+      absent from the tool list it was constructed with.
+    </p>
+  </div>
+
+  <div class="compose">
+
+    <!-- ── left: the request and the run ─────────────────────────────── -->
+    <div class="compose__main">
+
+      <form class="prompt" id="compose-form" novalidate>
+        <div class="prompt__field">
+          <label class="prompt__label" for="prompt-input">Your request, in plain language</label>
+          <textarea
+            id="prompt-input"
+            name="prompt"
+            class="prompt__input"
+            rows="4"
+            required
+            maxlength="1200"
+            spellcheck="true"
+            placeholder="e.g. Draft a freelance contract for Anna Weber, 12 weeks, EUR 6,400 per month, German law, with an NDA clause."
+            aria-describedby="prompt-help"></textarea>
+          <p class="prompt__help" id="prompt-help">
+            <span id="prompt-count">0</span> / 1200 characters.
+            Nothing is sent for signature from this screen.
+          </p>
+        </div>
+
+        <div class="prompt__starters" id="starters" hidden>
+          <p class="prompt__starterlabel" id="starters-label">Or start from an example</p>
+          <div class="chips" role="group" aria-labelledby="starters-label" id="starters-list"></div>
+        </div>
+
+        <div class="prompt__actions">
+          <button type="submit" class="btn btn--primary" id="btn-run">
+            <svg class="btn__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#i-play"/></svg>
+            <span class="btn__text">Run the agent</span>
+          </button>
+          <button type="button" class="btn btn--quiet" id="btn-cancel" hidden>Cancel run</button>
+        </div>
+      </form>
+
+      <!-- run output -->
+      <div class="run" id="run" hidden>
+
+        <!-- extracted intent -->
+        <section class="card intentcard" id="intent-card" aria-labelledby="intent-h" hidden>
+          <div class="card__head">
+            <h2 class="card__title" id="intent-h">Structured intent</h2>
+            <p class="card__sub">What the agent understood. Every downstream rule is evaluated against these fields.</p>
+          </div>
+          <dl class="facts" id="intent-facts"></dl>
+          <div class="intentcard__clauses" id="intent-clauses" hidden>
+            <h3 class="minihead">Clauses requested</h3>
+            <ul class="taglist" id="intent-clauselist"></ul>
+          </div>
+        </section>
+
+        <!-- tool calls -->
+        <section class="card" aria-labelledby="steps-h">
+          <div class="card__head">
+            <h2 class="card__title" id="steps-h">Tool calls</h2>
+            <p class="card__sub">Live, in the order the agent made them. Each row names the provider that served it.</p>
+          </div>
+          <ol class="steps" id="steps" aria-live="polite" aria-busy="false"></ol>
+        </section>
+
+        <!-- the stop -->
+        <section class="card gate gate--locked" id="stop-card" aria-labelledby="stop-h" hidden>
+          <div class="gate__bar" aria-hidden="true"></div>
+          <div class="gate__body">
+            <div class="gate__head">
+              <svg class="gate__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#i-lock"/></svg>
+              <div>
+                <h2 class="card__title" id="stop-h">The agent stopped here.</h2>
+                <p class="card__sub" id="stop-sub"></p>
+              </div>
+            </div>
+            <div class="gate__actions">
+              <button type="button" class="btn btn--blocked" disabled aria-describedby="stop-why">
+                <svg class="btn__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#i-lock"/></svg>
+                <span class="btn__text">Send for signature</span>
+              </button>
+              <p class="gate__why" id="stop-why">
+                Disabled because no human has approved it. This control is not wired to the agent at all —
+                it is the backend's action, and it stays inert until the queue releases it.
+              </p>
+            </div>
+            <a class="btn btn--ghost" id="btn-to-queue" href="#/queue">
+              <span class="btn__text">Open the approval queue</span>
+              <svg class="btn__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#i-arrow"/></svg>
+            </a>
+          </div>
+        </section>
+
+        <!-- run failure -->
+        <div class="alert alert--error" id="run-error" role="alert" hidden></div>
+      </div>
+
+      <!-- empty state -->
+      <div class="empty" id="compose-empty">
+        <svg class="empty__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#i-doc"/></svg>
+        <p class="empty__title">No run yet.</p>
+        <p class="empty__body">Type a request above, or pick one of the examples. A run takes a few seconds
+          and produces a staged document — never a signature.</p>
+      </div>
+
+    </div>
+
+    <!-- ── right: the thesis ─────────────────────────────────────────── -->
+    <aside class="capsule" id="capabilities" aria-labelledby="cap-h">
+      <div class="capsule__head">
+        <p class="eyebrow eyebrow--onDark">The argument</p>
+        <h2 class="capsule__title" id="cap-h">Agent capabilities</h2>
+        <p class="capsule__lede" id="cap-statement"></p>
+      </div>
+      <div class="capsule__body" id="cap-body">
+        <p class="capsule__loading" id="cap-loading">Loading the tool registry…</p>
+      </div>
+    </aside>
+
+  </div>
+</section>
+
+<!-- ═══════════════════════════════════════════════ 2. APPROVAL QUEUE ═════ -->
+<section class="screen" id="screen-queue" data-screen="queue" aria-labelledby="queue-title" hidden>
+
+  <div class="pagehead">
+    <p class="eyebrow">Step two — a human decides</p>
+    <h1 class="pagehead__title" id="queue-title" tabindex="-1">Approval queue</h1>
+    <p class="pagehead__lede">
+      Each staged document arrives with a policy verdict, the named rules that fired, and a clause-level
+      diff against the approved template. Approving is what unlocks the signature call.
+    </p>
+  </div>
+
+  <div class="queue">
+
+    <div class="queue__list" aria-labelledby="queuelist-h">
+      <div class="queue__listhead">
+        <h2 class="minihead" id="queuelist-h">Staged documents</h2>
+        <div class="seg" role="group" aria-label="Filter by status">
+          <button type="button" class="seg__btn is-on" data-filter="pending" aria-pressed="true">Pending</button>
+          <button type="button" class="seg__btn" data-filter="all" aria-pressed="false">All</button>
+        </div>
+      </div>
+      <ul class="qlist" id="queue-items"></ul>
+      <div class="empty empty--sm" id="queue-empty" hidden>
+        <svg class="empty__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#i-check"/></svg>
+        <p class="empty__title">Nothing waiting.</p>
+        <p class="empty__body">Run the agent on the Compose screen to stage a document.</p>
+      </div>
+    </div>
+
+    <div class="queue__detail" id="queue-detail" aria-live="polite">
+      <div class="empty" id="detail-empty">
+        <svg class="empty__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#i-doc"/></svg>
+        <p class="empty__title">Select a document.</p>
+        <p class="empty__body">Its policy verdict, extracted intent and clause diff appear here.</p>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════ 3. AUDIT TRAIL ════ -->
+<section class="screen" id="screen-audit" data-screen="audit" aria-labelledby="audit-title" hidden>
+
+  <div class="pagehead">
+    <p class="eyebrow">Step three — the record</p>
+    <h1 class="pagehead__title" id="audit-title" tabindex="-1">Audit trail</h1>
+    <p class="pagehead__lede">
+      Every event is hash-chained to the one before it. Change any field of any entry and every hash after
+      it stops matching — which is what the verifier looks for.
+    </p>
+  </div>
+
+  <div class="auditbar">
+    <div class="field field--inline">
+      <label class="field__label" for="audit-doc">Document</label>
+      <select class="field__select" id="audit-doc"></select>
+    </div>
+    <div class="auditbar__actions">
+      <button type="button" class="btn btn--primary" id="btn-verify">
+        <svg class="btn__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#i-shield"/></svg>
+        <span class="btn__text">Verify chain</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="verifyslot" id="verify-result" role="status" hidden></div>
+
+  <div class="chain" id="chain"></div>
+
+  <div class="empty" id="audit-empty" hidden>
+    <svg class="empty__icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><use href="#i-link"/></svg>
+    <p class="empty__title">No documents yet.</p>
+    <p class="empty__body">The trail starts the moment the agent stages its first document.</p>
+  </div>
+
+  <section class="demozone" id="demozone" aria-labelledby="demo-h" hidden>
+    <div class="demozone__tag">Demo control</div>
+    <h2 class="minihead" id="demo-h">Tamper with the record</h2>
+    <p class="demozone__body">
+      This button exists only so you can watch the verifier catch something. It rewrites one field of one
+      stored event without recomputing the hashes — exactly what an attacker with database access would do.
+      It is not part of the product; it is here because a verifier that has never failed in front of you
+      has not shown you anything.
+    </p>
+    <div class="demozone__actions">
+      <button type="button" class="btn btn--danger btn--sm" id="btn-tamper">Corrupt one entry</button>
+      <button type="button" class="btn btn--ghost btn--sm" id="btn-restore" hidden>Restore the record</button>
+    </div>
+    <p class="demozone__status" id="tamper-status" role="status" hidden></p>
+  </section>
+
+</section>
+
+<!-- ══════════════════════════════════════════════════════ error screen ══ -->
+<section class="screen" id="screen-error" data-screen="error" aria-labelledby="fatal-title" hidden>
+  <div class="fatal">
+    <h1 class="fatal__title" id="fatal-title" tabindex="-1">The app cannot reach its server.</h1>
+    <p class="fatal__body" id="fatal-body"></p>
+    <pre class="fatal__hint" id="fatal-hint" hidden></pre>
+    <button type="button" class="btn btn--primary" id="btn-retry">Try again</button>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="foot__inner">
+    <p class="foot__line">
+      <strong>Handoff</strong> — built for the DevNetwork [API&nbsp;+&nbsp;Cloud&nbsp;+&nbsp;AI] Hackathon 2026.
+    </p>
+    <p class="foot__line foot__line--muted" id="foot-providers"></p>
+  </div>
+</footer>
+
+<!-- live region for status announcements that have no visible home -->
+<p class="visually-hidden" id="announcer" role="status" aria-live="polite"></p>
+
+<!-- ══════════════════════════════════════════════════════ icon sprite ═══ -->
+<svg class="visually-hidden" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3.6v8.8a.6.6 0 0 0 .92.5l7-4.4a.6.6 0 0 0 0-1l-7-4.4A.6.6 0 0 0 5 3.6z"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><path d="M4.75 7V5.2a3.25 3.25 0 0 1 6.5 0V7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="3" y="7" width="10" height="7" rx="1.6"/></symbol>
+  <symbol id="i-unlock" viewBox="0 0 16 16"><path d="M4.75 7V5.2a3.25 3.25 0 0 1 6.16-1.45" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="3" y="7" width="10" height="7" rx="1.6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3 8.4l3.2 3.2L13 4.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 16 16"><path d="M8 2.6l6 10.8H2L8 2.6z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.4v3.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.5" r=".9"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4V2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 2v3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+  <symbol id="i-link" viewBox="0 0 16 16"><path d="M6.6 9.4a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.9.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M9.4 6.6a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.9-.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 1.8l5 1.9v4.1c0 3-2.1 5.4-5 6.4-2.9-1-5-3.4-5-6.4V3.7l5-1.9z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M3.2 8h9.6M9 4.2L12.8 8 9 11.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-ban" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4 12L12 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 16 16"><path d="M8 1.6l1.5 4.3 4.3 1.5-4.3 1.5L8 13.2 6.5 8.9 2.2 7.4l4.3-1.5L8 1.6z"/></symbol>
+</svg>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>
