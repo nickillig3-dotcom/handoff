@@ -223,7 +223,7 @@ export async function createApp(options = {}) {
    * would send. Computing it in two places is how approve-v1-sign-v2 bugs get
    * in.
    */
-  async function persistDocument({ id, bytes, draft, values, templateId, generatedBy, drafter, title, kind, missing, status = 'draft', assumed = [], counterparty = null }) {
+  async function persistDocument({ id, bytes, draft, values, templateId, generatedBy, drafter, title, kind, missing, status = 'draft', assumed = [], counterparty = null, governingLaw = null }) {
     const hash = sha256(bytes);
     const now = new Date().toISOString();
     const existing = await store.documents.get(id);
@@ -245,6 +245,7 @@ export async function createApp(options = {}) {
       missingFields: missing ?? [],
       assumed: assumed?.length ? assumed : (existing?.assumed ?? []),
       counterparty: counterparty ?? existing?.counterparty ?? null,
+      governingLaw: governingLaw ?? existing?.governingLaw ?? null,
       pii: existing?.pii ?? null,
       riskScore: existing?.riskScore ?? null,
       riskBand: existing?.riskBand ?? null,
@@ -374,6 +375,99 @@ export async function createApp(options = {}) {
  * file a judge is most likely to actually read, and it should stay coherent on
  * its own terms rather than bent to fit this router.
  */
+/**
+ * Present a stored document to the policy engine in the shape its rules were
+ * written against.
+ *
+ * policy.js reads `staged.contract`, `staged.counterparty`, `staged.document`
+ * and `staged.clauses`. A document row has none of those keys, so every fact
+ * derived from them came back null and the rules — correctly, by design —
+ * failed closed on all of them at once.
+ *
+ * The template id also has to be translated: this store seeds ids like
+ * `freelance-services-de`, while the policy library keys templates by kind
+ * (`freelance_services`). Leaving them unmapped meant `contract.templateKnown`
+ * was always false, and the "this matches no approved template" rule fired on
+ * documents built from an approved template.
+ */
+const POLICY_TEMPLATE_KIND = {
+  'freelance-services-de': 'freelance_services',
+  'mutual-nda': 'nda',
+  'statement-of-work': 'consulting_sow',
+};
+
+function stagedShapeFor(doc) {
+  const v = doc?.values ?? {};
+  const num = (x) => {
+    const n = Number(String(x ?? '').replace(/[^\d.-]/g, ''));
+    return Number.isFinite(n) && n !== 0 ? n : null;
+  };
+
+  const monthly = num(v.monthlyFee);
+  const total = num(v.totalFee);
+  const weeks = num(v.termWeeks);
+  const other = doc?.counterparty ?? v.contractorName ?? v.supplierName ?? v.partyBName ?? null;
+
+  // Unresolved placeholders are a real risk signal: a contract that still
+  // contains {{something}} must never reach a signature request.
+  const rendered = JSON.stringify(doc?.draft ?? {});
+  const placeholders = (rendered.match(/\{\{[a-zA-Z0-9_.]+\}\}/g) ?? []).length;
+
+  return {
+    contract: {
+      kind: POLICY_TEMPLATE_KIND[doc?.templateId] ?? doc?.kind ?? null,
+      templateId: POLICY_TEMPLATE_KIND[doc?.templateId] ?? doc?.templateId ?? null,
+      // Jurisdiction and governing law are asserted ONLY when the request named
+      // them. Left null, policy.js falls through to the template's own value —
+      // which is the truthful answer for a draft built from that template, and
+      // avoids a comparison that fails on vocabulary rather than on substance:
+      // we say "DE", the template says "German law (BGB)", and the
+      // governing-law-changed rule fired at 65 points on a contract whose
+      // governing law nobody had touched.
+      jurisdiction: doc?.governingLaw ?? null,
+      governingLaw: doc?.governingLaw === 'DE' ? null : doc?.governingLaw ?? null,
+      currency: v.currency ?? 'EUR',
+      // Annualised where only a monthly rate is stated, so a long engagement
+      // is not scored as if it were one month's invoice.
+      amount: total ?? (monthly && weeks ? Math.round(monthly * (weeks / 4.345)) : monthly),
+      monthlyAmount: monthly,
+      totalValue: total ?? (monthly && weeks ? Math.round(monthly * (weeks / 4.345)) : null),
+      termWeeks: weeks,
+      counterparty: other,
+    },
+    counterparty: {
+      name: other,
+      country: doc?.governingLaw ?? 'DE',
+      // Nothing in this store records prior dealings yet, so this stays 0 and
+      // the "first engagement" rule fires honestly rather than being silenced.
+      priorContracts: 0,
+    },
+    document: {
+      id: doc?.id ?? null,
+      unresolvedPlaceholders: placeholders,
+      generatedBy: doc?.generatedBy ?? null,
+      drafter: doc?.drafter ?? null,
+      piiFindings: doc?.pii?.findings?.length ?? 0,
+    },
+    agent: { drafter: doc?.drafter ?? null, canSign: false },
+
+    // NOTE: clauses are deliberately NOT passed.
+    //
+    // policy.js diffs against its own template library in server/templates/*.json,
+    // which is a different set from the SEED_TEMPLATES this store serves. Handing
+    // it our clauses made it compare two unrelated libraries, so every draft
+    // looked like a gutted template and two BLOCKING rules fired — "non-negotiable
+    // clauses are non-negotiable" and "liability protection was weakened" — on a
+    // contract that had touched neither.
+    //
+    // Feeding an engine evidence it will misread is worse than feeding it none:
+    // the clause-level rules now stay silent instead of firing on a false
+    // comparison, and the review pane shows the real diff against the real
+    // template it was built from. Wiring both onto one library is the right fix
+    // and is tracked; inventing a diff to fill the gap is not.
+  };
+}
+
 function adaptAssessment(raw) {
   const norm = (f) => ({
     id: f.ruleId,
@@ -429,6 +523,7 @@ app.post('/api/draft', route(async (req, res) => {
     const documentId = `doc-${randomUUID().slice(0, 12)}`;
     let assumed = [];
     let counterparty = null;
+    let governingLaw = null;
     let draft;
     let values = body.values && typeof body.values === 'object' ? { ...body.values } : {};
     let template = null;
@@ -470,6 +565,7 @@ app.post('/api/draft', route(async (req, res) => {
         // exactly the kind of thing that should stop a signature.
         assumed = extracted.assumed ?? [];
         counterparty = extracted.counterparty ?? null;
+        governingLaw = extracted.governingLaw ?? null;
       }
       // Free-form means the legal text was not drawn from a reviewed template
       // as-is, and the policy engine treats that as a risk signal regardless of
@@ -511,6 +607,7 @@ app.post('/api/draft', route(async (req, res) => {
       status: 'draft',
       assumed,
       counterparty,
+      governingLaw,
     });
 
     await store.audit.append({
@@ -682,9 +779,14 @@ app.post('/api/draft', route(async (req, res) => {
       (a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0),
     );
 
-    // policy.js derives its own facts from the staged document; passing our
-    // own would shadow the exact inputs the rules were written against.
-    const rawAssessment = evaluatePolicy(doc, {});
+    // policy.js reads a "staged" shape — { contract, counterparty, document,
+    // clauses } — not a document row. Handing it the row directly meant
+    // `contract.jurisdiction` and `counterparty.*` were undefined, so nearly
+    // every rule reported "not recorded" and fell closed: every document came
+    // out at risk 100 / critical, for reasons that were about missing inputs
+    // rather than about the document. A policy engine that cannot tell a
+    // 6,400 EUR freelance contract from a 184,000 EUR SOW is decoration.
+    const rawAssessment = evaluatePolicy(stagedShapeFor(doc), {});
     const facts = rawAssessment.facts ?? {};
     const assessment = adaptAssessment(rawAssessment);
 
@@ -1852,6 +1954,19 @@ export function extractFromRequest(request, templates) {
     stated.currency = normaliseCurrency(flat[1] ?? flat[4]) ?? 'EUR';
   }
 
+  // Governing law, when the request names one. Left undetected, a contract
+  // under English law would be scored against a German-law template with
+  // nobody noticing — and the rule that exists precisely to catch that would
+  // stay silent. This detection was dropped in an earlier rewrite of this
+  // function and the gap was invisible until a foreign-law draft scored the
+  // same as a domestic one.
+  if (/german law|germany|deutsches recht|bgb|deutschland/.test(lower)) stated.law = 'DE';
+  else if (/english law|england|uk law|british law/.test(lower)) stated.law = 'GB';
+  else if (/swiss law|switzerland|schweizer recht|schweiz/.test(lower)) stated.law = 'CH';
+  else if (/austrian law|austria|oesterreich/.test(lower)) stated.law = 'AT';
+  else if (/dutch law|netherlands/.test(lower)) stated.law = 'NL';
+  else if (/new york law|delaware|us law/.test(lower)) stated.law = 'US';
+
   stated.scope = text
     .replace(/^\s*(?:please\s+)?(?:draft|write|create|prepare|generate|make|erstelle|entwirf)\s+(?:me\s+)?(?:an?\s+)?/i, '')
     .replace(/\s+/g, ' ')
@@ -1954,7 +2069,7 @@ export function extractFromRequest(request, templates) {
     }),
   };
 
-  return { template: filtered, values, assumed, counterparty: other };
+  return { template: filtered, values, assumed, counterparty: other, governingLaw: stated.law ?? null };
 }
 
 function normaliseAmount(raw) {
