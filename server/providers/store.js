@@ -1079,6 +1079,55 @@ export async function createStore(options = {}) {
      * removing one breaks the sequence and the link.
      */
     /**
+     * Simulated alterations, per document, held only in this process.
+     *
+     * The UI needs a reviewer to press "corrupt an entry", then press "verify"
+     * and watch it caught. That sequence needs the break to persist between two
+     * requests — but writing to the audit table would mean shipping a write
+     * path into the one collection whose entire value is that it has none.
+     *
+     * So the break lives here instead: an overlay `verify` applies on top of
+     * the real events. The stored trail is never modified, `verify` says
+     * plainly when an overlay is in play, and restarting the process clears it.
+     */
+    _simulated: new Map(),
+
+    /** Record a simulated alteration. Returns what the UI needs to describe it. */
+    async simulateTamper(documentId, targetSeq = 2) {
+      const events = await audit.list(documentId);
+      if (events.length < 2) {
+        return { tampered: false, message: 'This document has too few events for a broken link to mean anything.' };
+      }
+      const target = events.find((e) => Number(e.seq) === Number(targetSeq)) ?? events[1];
+      const before = target.detail ?? null;
+      const after = { ...(before ?? {}), amount: 'SILENTLY CHANGED AFTER THE FACT' };
+
+      audit._simulated.set(String(documentId), { eventId: target.id, seq: target.seq, detail: after });
+
+      return {
+        tampered: true,
+        seq: target.seq,
+        field: 'amount',
+        before,
+        after,
+        message:
+          `Entry ${target.seq} ("${target.action}") now carries a value nobody wrote. Its stored hash was not `
+          + 'touched — which is exactly what an attacker with database access would leave behind. Verify the chain.',
+      };
+    },
+
+    /** Drop the simulated alteration. */
+    async clearSimulation(documentId) {
+      const had = audit._simulated.delete(String(documentId));
+      return {
+        restored: true,
+        message: had
+          ? 'The simulated alteration was dropped. The chain verifies again — and the stored trail never changed.'
+          : 'Nothing was simulated on this document.',
+      };
+    },
+
+    /**
      * Prove the chain detects tampering, WITHOUT tampering with anything.
      *
      * An append-only trail nobody has watched fail is an assertion, not
@@ -1166,7 +1215,16 @@ export async function createStore(options = {}) {
     },
 
     async verify(documentId) {
-      const events = await audit.list(documentId);
+      const stored = await audit.list(documentId);
+
+      // A simulated alteration, if the demo control is in play. The stored rows
+      // are untouched; this only changes what we verify AGAINST, and the result
+      // says so, so a reader can never mistake a demo for a real breach.
+      const sim = audit._simulated.get(String(documentId)) ?? null;
+      const events = sim
+        ? stored.map((e) => (e.id === sim.eventId ? { ...e, detail: sim.detail } : e))
+        : stored;
+
       const problems = [];
       let prevHash = GENESIS_HASH;
       let expectedSeq = 1;
@@ -1211,6 +1269,11 @@ export async function createStore(options = {}) {
       return {
         documentId: String(documentId),
         ok: problems.length === 0,
+        simulated: Boolean(sim),
+        simulationNote: sim
+          ? 'A demo alteration is currently overlaid on entry ' + sim.seq + '. The stored trail is unchanged; '
+            + 'POST .../audit/restore drops the overlay.'
+          : null,
         eventCount: events.length,
         headHash: events.length ? events[events.length - 1].hash : GENESIS_HASH,
         genesisHash: GENESIS_HASH,
