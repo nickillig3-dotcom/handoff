@@ -56,6 +56,7 @@ import { randomUUID } from 'node:crypto';
 import 'dotenv/config';
 
 import { createFoxitClient, AGENT_TOOLS } from './providers/foxit.js';
+import { assertBoundary, verifyBoundary } from './providers/foxit-mcp.js';
 import { createESignClient, assertApproval, contentHash, REFUSAL } from './providers/esign.js';
 import { createNutrientClient } from './providers/nutrient.js';
 import { createDoctavianClient } from './providers/doctavian.js';
@@ -66,6 +67,18 @@ import { renderPdf, draftToBlocks } from './providers/minipdf.js';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(HERE, '..', 'public');
 const PORT = Number(process.env.PORT ?? 3000);
+
+/*
+ * The boundary, checked before anything can serve a request.
+ *
+ * Every entrant in this track can write "our agent cannot sign" in a README.
+ * This turns it into a property the process cannot start while violating, and
+ * checks it against the catalogue Foxit itself publishes — their MCP server
+ * exposes ~35-40 reversible PDF operations and, by their own statement, no
+ * signing tool. If someone later adds `sendForSignature` to AGENT_TOOLS to
+ * make a demo easier, the server refuses to boot and says why.
+ */
+assertBoundary(AGENT_TOOLS);
 
 /* ========================================================================== *
  * Error plumbing
@@ -332,12 +345,12 @@ export async function createApp(options = {}) {
    * is the list it is dispatched against.
    */
   app.get('/api/agent/tools', route(async (req, res) => {
+    // The tool list AND the evidence for what is missing from it. A reviewer
+    // should not have to take the absence of a signing tool on trust.
     res.json({
-      ...foxit.toolManifest(),
-      note:
-        'This is the complete set of operations the drafting agent can invoke. Signing is not on it, and is not '
-        + 'reachable from the agent path: the eSign client is a separate module with a separate credential, '
-        + 'called only by the server after a human approval.',
+      provider: 'foxit',
+      tools: AGENT_TOOLS,
+      boundary: verifyBoundary(AGENT_TOOLS),
     });
   }));
 

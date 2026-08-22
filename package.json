@@ -11,8 +11,9 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
-    "check": "node --check server/index.js && node --check server/providers/http.js && node --check server/providers/foxit.js && node --check server/providers/esign.js && node --check server/providers/nutrient.js && node --check server/providers/doctavian.js && node --check server/providers/store.js && node --check server/providers/minipdf.js",
-    "smoke": "node scripts/smoke.mjs"
+    "check": "node --check server/index.js && node --check server/providers/http.js && node --check server/providers/foxit.js && node --check server/providers/esign.js && node --check server/providers/nutrient.js && node --check server/providers/doctavian.js && node --check server/providers/store.js && node --check server/providers/minipdf.js && node --check server/providers/foxit-mcp.js",
+    "smoke": "node scripts/smoke.mjs",
+    "test": "node scripts/test-boundary.mjs"
   },
   "keywords": [
     "foxit",
